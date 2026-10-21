@@ -1,9 +1,10 @@
 """Property values -> the flat cell strings the mirror's CSVs and row tables carry.
 
 The conventions here replicate the Jul-08..10 build exactly (raw `str()` on formula and
-rollup values, `' | '` between rollup array items, and so on). They are load-bearing for
-diff size rather than for correctness: a changed convention rewrites every CSV in the
-mirror on the next run.
+rollup values, `' | '` between rollup array items, and so on), except that `_person`
+names a removed user from the user map (README, "About the renderer's fidelity").
+They are load-bearing for diff size rather than for correctness: a changed convention
+rewrites every CSV in the mirror on the next run.
 
 `expand_truncated_props` belongs beside them because the 25-item cap is what makes a
 cell wrong in the first place — a `relation` rendered from an unexpanded payload is a
@@ -28,6 +29,16 @@ def fmt_date(v):
     if v.get("end"):
         s = f"{s} → {v['end']}"
     return s
+
+
+def _person(x, users):
+    """A user reference as its embedded name, else the name the user directory
+    keeps, else its raw uuid. Notion sends a user removed from the workspace as a
+    bare id and 404s a lookup of it, while `users.map` still holds the name seen
+    while they were a member. A map read only: cells never resolve users via the
+    API (`users.name` is for metadata and comments)."""
+    uid = x.get("id", "")
+    return x.get("name") or (getattr(users, "map", None) or {}).get(uid) or uid
 
 
 def cell(p, users, in_rollup=False):
@@ -60,10 +71,7 @@ def _cell(p, users, in_rollup):
     if t == "people":
         if not isinstance(v, list):
             return ""
-        # build convention: the item's own embedded name, else its raw uuid —
-        # cells never resolve users via the API (users.name is for metadata/comments)
-        return ", ".join((x.get("name") or x.get("id", "")) if isinstance(x, dict) else str(x)
-                         for x in v)
+        return ", ".join(_person(x, users) if isinstance(x, dict) else str(x) for x in v)
     if t == "files":
         if not isinstance(v, list):
             return ""
@@ -101,7 +109,7 @@ def _cell(p, users, in_rollup):
     if t in ("created_by", "last_edited_by"):
         if not isinstance(v, dict):
             return "" if v is None else str(v)
-        return v.get("name") or v.get("id", "")
+        return _person(v, users)
     if t == "unique_id":
         if not v or v.get("number") is None:
             return ""

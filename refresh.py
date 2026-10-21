@@ -351,7 +351,7 @@ def has_enrichment(txt):
 #
 # The stamp is the row's own last_edited_time, NOT the time of the run that wrote
 # the file. That is load-bearing in three places: render_row_md stays a pure
-# function of `page`, so the golden fixtures can pin exact bytes; `--mode validate`
+# function of `page` and the user map, so the golden fixtures can pin exact bytes; `--mode validate`
 # compares a fresh render against the stored file with no masking, which a clock
 # would make fail on every row; and upsert_row_md writes only when the rendered
 # bytes differ, so a clock would rewrite all ~83k rows nightly. What this stamp
