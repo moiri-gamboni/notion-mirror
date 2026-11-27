@@ -12,10 +12,15 @@ nightly with ENAMETOOLONG on the row's own write. The contract these tests pin:
 
 Titles are synthetic. Fully offline.
 """
+import io
 import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
+import urllib.parse
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -117,6 +122,68 @@ class MirrorNameTest(unittest.TestCase):
                              ("  padded  ", "padded"), ("tab\there", "tab here"),
                              ("日本語 メモ", "日本語 メモ")):
             self.assertEqual(refresh.mirror_name(title, ID, ".md"), f"{shown} {ID}.md")
+
+
+class AttachmentNameTest(unittest.TestCase):
+    URL = "https://files.example.org/a/{}"
+    PREF = "abcdef12-1_"
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="nm-attach-")
+        self.addCleanup(shutil.rmtree, self._tmp, ignore_errors=True)
+
+    def run_download(self, base, urlopen=None):
+        self.dest = os.path.join(self._tmp, "dest")
+        walker = types.SimpleNamespace(
+            attachments=[(ID, "file", self.URL.format(urllib.parse.quote(base)), "")])
+        self.report = refresh.new_report("daily")
+        opener = urlopen or (lambda req, timeout=None: _Body(b"payload"))
+        with mock.patch.object(refresh.urllib.request, "urlopen", opener):
+            return refresh.download_attachments(
+                walker, [f"![x](ATTACH:{ID})"], self.dest, lambda bid, i: self.PREF, self.report)
+
+    def test_a_downloaded_file_is_written_with_a_name_that_fits(self):
+        # 80 four-byte characters are 320 bytes; 80 three-byte ones, with the prefix, are
+        # 251 — a legal name whose temporary `.part` sibling is not
+        for width in (3, 4):
+            with self.subTest(width=width):
+                self.run_download(synth(width, 80) + ".pdf")
+                self.assertEqual(self.report["attachments"]["failed"], [])
+                (name,) = os.listdir(self.dest)
+                self.assertLessEqual(nbytes(name), NAME_MAX)
+                self.assertTrue(name.startswith(self.PREF))
+                with open(os.path.join(self.dest, name), "rb") as f:
+                    self.assertEqual(f.read(), b"payload")
+                shutil.rmtree(self.dest)
+
+    def test_a_name_that_fits_is_unchanged(self):
+        self.run_download(synth(3, 80) + ".pdf")
+        self.assertEqual(os.listdir(self.dest), [self.PREF + synth(3, 80)])
+
+    def test_the_file_is_found_again_by_its_prefix_on_the_next_run(self):
+        self.run_download(synth(4, 80) + ".pdf")
+        (name,) = os.listdir(self.dest)
+
+        def no_download(req, timeout=None):
+            raise AssertionError("downloaded again")
+        lines = self.run_download(synth(4, 80) + ".pdf", urlopen=no_download)
+        self.assertEqual(os.listdir(self.dest), [name])
+        self.assertEqual(self.report["attachments"]["downloaded"], [])
+        self.assertEqual(len(lines), 1)
+
+
+class _Body:
+    def __init__(self, data):
+        self.buf = io.BytesIO(data)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, n):
+        return self.buf.read(n)
 
 
 class RowFileTest(MirrorTestCase):

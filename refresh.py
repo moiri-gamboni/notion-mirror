@@ -192,11 +192,14 @@ def download_attachments(walker, lines, dest_dir, prefix_for, report):
             mapping[bid] = hit
             continue
         base = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]) or f"{kind}.bin"
-        name = f"{pref}{sanitize(base, 80)}"
+        name = f"{pref}{sanitize(base, 80, NAME_MAX - len(pref.encode()))}"
         target = os.path.join(dest_dir, name)
+        # named by the prefix alone: `target + ".part"` would pass NAME_MAX for a target
+        # that itself fits
+        part = os.path.join(dest_dir, f"{pref}.part")
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "notion-mirror-refresh"})
-            with urllib.request.urlopen(req, timeout=300) as r, open(target + ".part", "wb") as f:
+            with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
                 while True:
                     chunk = r.read(1 << 20)
                     if not chunk:
@@ -204,7 +207,7 @@ def download_attachments(walker, lines, dest_dir, prefix_for, report):
                     f.write(chunk)
                     if f.tell() > 800 * (1 << 20):
                         raise OSError("attachment exceeds 800MB cap")
-            os.replace(target + ".part", target)
+            os.replace(part, target)
             mapping[bid] = name
             sz = os.path.getsize(target)
             report["attachments"]["downloaded"].append({"file": os.path.join(os.path.basename(dest_dir), name), "bytes": sz})
@@ -216,9 +219,9 @@ def download_attachments(walker, lines, dest_dir, prefix_for, report):
                         f.write(f"{name}\n")
                 report["notes"].append(f"attachment >100MB kept on disk, gitignored: {name}")
         except Exception as e:  # noqa: BLE001 - network/S3 failures must not kill the run
-            for suffix in (".part", ""):
+            for leftover in (part, target):
                 try:
-                    os.remove(target + suffix)
+                    os.remove(leftover)
                 except OSError:
                     pass
             report["attachments"]["failed"].append({"block": bid, "error": str(e)[:200]})
