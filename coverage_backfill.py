@@ -411,7 +411,7 @@ def capture_database(ctx, db_id):
                        ambiguous=False)
     d.pop("request_id", None)
     title = refresh.plain(d.get("title")) or "Untitled"
-    dirname = f"{refresh.sanitize(title)} {db_id}"
+    dirname = refresh.mirror_name(title, db_id)
     final = os.path.join(refresh.DBS, dirname)
     if os.path.isdir(final):
         # a previous run captured it and died before recording progress

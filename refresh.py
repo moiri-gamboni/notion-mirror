@@ -121,11 +121,30 @@ def jsave(path, obj):
     os.replace(tmp, path)
 
 
-def sanitize(title, cap=150):
+#: Bytes in one path component on the filesystems the mirror lives on (ext4, btrfs).
+NAME_MAX = 255
+
+
+def sanitize(title, cap=150, max_bytes=None):
+    """A title as a path-safe name part, at most `cap` characters and, when `max_bytes`
+    is given, at most that many bytes of UTF-8 (a CJK character is 3, an emoji 4)."""
     t = (title or "untitled").strip()
     t = re.sub(r'[/\\|:*?"<>\x00-\x1f]', " ", t)
     t = t.strip().strip(".")
-    return (t or "untitled")[:cap].rstrip()
+    t = (t or "untitled")[:cap]
+    if max_bytes is not None:
+        # a cut inside a multi-byte character leaves a partial one at the end: drop it
+        t = t.encode()[:max_bytes].decode("utf-8", errors="ignore")
+    return t.rstrip()
+
+
+def mirror_name(title, id32, ext=""):
+    """`<title> <id32><ext>`: how every row, page and database is named on disk.
+
+    Only the title gives way when the name would pass `NAME_MAX`; the id suffix is what
+    every index finds the file by, so two long titles with one prefix stay two names."""
+    tail = f" {id32}{ext}"
+    return sanitize(title, max_bytes=NAME_MAX - len(tail.encode())) + tail
 
 
 class Users:
@@ -933,7 +952,7 @@ def refresh_db(api, users, db_id, dirname, state, report, args, discovered):
 
     csv_changed = False
     if not args.dry_run:
-        new_csv = os.path.join(dirpath, f"{sanitize(title)} {db_id}.csv")
+        new_csv = os.path.join(dirpath, mirror_name(title, db_id, ".csv"))
         target = csv_path or new_csv
         old_blob = open(target, "rb").read() if os.path.exists(target) else b""
         buf = io.StringIO()
@@ -979,7 +998,7 @@ def upsert_row_md(api, users, page, db_id, db_title, cols, dirpath, probe, state
     idx = index_row_mds(dirpath) if md_idx is None else md_idx
     old_name = idx.get(rid)
     title = row_title(page, users)
-    new_name = f"{sanitize(title)} {rid}.md"
+    new_name = mirror_name(title, rid, ".md")
     path = os.path.join(dirpath, new_name)
     enrichment = None
     stale = None      # why this row's enrichment is not a fresh read
@@ -1090,7 +1109,7 @@ def capture_new_db(api, users, db_id, state, report, args):
         report["notes"].append(f"database '{title[:40]}' ({db_id[:8]}) is a linked view of "
                                f"{owner[:8]} — not captured")
         return
-    dirname = f"{sanitize(title)} {db_id}"
+    dirname = mirror_name(title, db_id)
     dirpath = os.path.join(DBS, dirname)
     try:
         rows, _ = query_db_rows(api, db_id)
@@ -1352,7 +1371,7 @@ def walk_content_page(api, users, page_meta, page_index, report, args, meta=None
             if not args.dry_run:
                 os.makedirs(dest_dir, exist_ok=True)
             report["notes"].append(f"new page {pid[:8]} '{title[:40]}' has no locatable parent -> workspace/_unplaced/ (retried each run)")
-    new_name = f"{sanitize(title)} {pid}.md"
+    new_name = mirror_name(title, pid, ".md")
     new_path = os.path.join(dest_dir, new_name)
 
     if w.attachments:
@@ -3119,7 +3138,7 @@ def phase_content(api, users, state, report, args, mode, discovered):
             elif old and (old.get("title") != m.get("title") or old.get("parent_id") != m.get("parent_id")):
                 path = page_index.get(i)
                 if path and old.get("title") != m.get("title") and not args.dry_run:
-                    new_path = os.path.join(os.path.dirname(path), f"{sanitize(m.get('title'))} {i}.md")
+                    new_path = os.path.join(os.path.dirname(path), mirror_name(m.get("title"), i, ".md"))
                     if os.path.abspath(new_path) != os.path.abspath(path):
                         os.replace(path, new_path)
                         if os.path.isdir(path[:-3]):
@@ -3941,13 +3960,13 @@ def phase_schema_sweep(api, users, state, report, args):
         if args.dry_run or live_title == title:
             continue
         # rename cascade
-        new_dirname = f"{sanitize(live_title)} {db_id}"
+        new_dirname = mirror_name(live_title, db_id)
         new_dirpath = os.path.join(DBS, new_dirname)
         if new_dirname != dirname and not os.path.exists(new_dirpath):
             os.rename(dirpath, new_dirpath)
             dirpath = new_dirpath
         if csvf:
-            newcsv = os.path.join(dirpath, f"{sanitize(live_title)} {db_id}.csv")
+            newcsv = os.path.join(dirpath, mirror_name(live_title, db_id, ".csv"))
             oldcsv = os.path.join(dirpath, os.path.basename(csvf))
             if os.path.exists(oldcsv) and os.path.abspath(oldcsv) != os.path.abspath(newcsv):
                 os.rename(oldcsv, newcsv)

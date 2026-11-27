@@ -227,19 +227,29 @@ class ArtifactParity(BackfillCase):
     """A backfilled database is the artifact set the nightly writes — asserted
     against the nightly's own first-time capture, byte for byte."""
 
-    def api_one_db(self, **kw):
+    def api_one_db(self, title="Alpha", **kw):
         """One database, one row, a plain body — so neither side chains and the
         comparison is of the same single capture."""
-        return FakeApi(dbs={DB_A: db_schema(DB_A, "Alpha")},
+        return FakeApi(dbs={DB_A: db_schema(DB_A, title)},
                        rows={DB_A: [row(ROW_A, "Row One", DB_A)]},
                        blocks={ROW_A: [para("body text")]}, **kw)
 
     def test_matches_capture_new_db(self):
-        self.write_census([(DB_A, "child_database", "Alpha")])
-        mine, _ = self.run_backfill(self.api_one_db())
+        self.assert_matches_capture_new_db("Alpha")
+
+    def test_matches_capture_new_db_for_a_title_too_long_for_a_path_component(self):
+        # 110 CJK characters are 330 bytes: both captures cut the name to the same 255
+        got = self.assert_matches_capture_new_db("".join(chr(0x4E00 + i) for i in range(110)))
+        for rel in got:
+            for part in rel.split("/"):
+                self.assertLessEqual(len(part.encode()), 255, rel)
+
+    def assert_matches_capture_new_db(self, title):
+        self.write_census([(DB_A, "child_database", title)])
+        mine, _ = self.run_backfill(self.api_one_db(title))
         self.assertIn(DB_A, mine["done"])
         theirs_root = self.mirror_tree(self.tmp, name="nightly")
-        api = self.api_one_db()
+        api = self.api_one_db(title)
         state = coverage_backfill.load_state()
         refresh.capture_new_db(api, refresh.Users(api), DB_A, state,
                                refresh.new_report("test"), self.args())
@@ -251,6 +261,7 @@ class ArtifactParity(BackfillCase):
             self.assertEqual(open(os.path.join(theirs_root, "workspace", rel), "rb").read(),
                              open(os.path.join(self.root, "workspace", rel), "rb").read(),
                              f"{rel} differs from the nightly's bytes")
+        return got
 
     def test_writes_the_expected_four_artifacts(self):
         """Named explicitly so the parity test can't pass by both sides being wrong."""
