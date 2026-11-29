@@ -204,11 +204,36 @@ class MalformedTokenTest(HandshakeTestCase):
                 self.assertEqual(self.stored(), FIRST)
 
 
+class NonObjectBodyTest(HandshakeTestCase):
+    """Valid JSON that is not an object has no token and no event type to read."""
+    BODIES = (5, [1], "x", None, "verification_token", ["verification_token"])
+
+    def test_a_body_that_is_not_an_object_is_refused_whether_or_not_a_secret_is_stored(self):
+        for stored in (None, FIRST):
+            if stored:
+                self.store(stored)
+            for body in self.BODIES:
+                with self.subTest(stored=bool(stored), body=body):
+                    self.assertEqual(self.post(body)[0], 400)
+                    self.assertEqual(os.path.exists(wr.TOKEN_FILE), bool(stored))
+                    self.assertFalse(os.path.exists(wr.EVENTS))
+                    self.assertEqual(self.notifications, [])
+        self.assertEqual(self.stored(), FIRST)
+
+
 class EventIntakeTest(HandshakeTestCase):
 
     def test_an_unsigned_event_is_rejected_while_no_secret_is_stored(self):
         self.assertEqual(self.event()[0], 401)
         self.assertFalse(os.path.exists(wr.EVENTS))
+
+    def test_an_empty_or_blank_secret_file_is_no_key_for_events(self):
+        for content in ("", " \n"):
+            with self.subTest(content=content):
+                self.store(content)
+
+                self.assertEqual(self.event(signed_with="")[0], 401)
+                self.assertFalse(os.path.exists(wr.EVENTS))
 
     def test_an_event_signed_with_the_first_token_is_accepted_and_logged(self):
         self.handshake(FIRST)

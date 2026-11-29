@@ -530,6 +530,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(body)
         except json.JSONDecodeError:
             return self._respond(400, b"bad json")
+        if not isinstance(payload, dict):
+            return self._respond(400, b"bad json")
 
         # one-time subscription handshake
         if "verification_token" in payload:
@@ -549,8 +551,12 @@ class Handler(BaseHTTPRequestHandler):
 
         # signature check on real events
         try:
-            secret = open(TOKEN_FILE).read().strip()
+            with open(TOKEN_FILE) as f:
+                secret = f.read().strip()
         except OSError:
+            secret = ""
+        if not secret:
+            # an empty file is no secret: HMAC would accept an event signed with an empty key
             log("event received but no verification token stored yet — rejecting")
             return self._respond(401, b"no secret")
         expect = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
