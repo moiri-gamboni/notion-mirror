@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
@@ -110,28 +111,31 @@ class FirstSubscriptionTest(HandshakeTestCase):
         self.assertEqual(os.stat(wr.TOKEN_FILE).st_mode & 0o777, 0o600)
         self.assertEqual(len(self.notifications), 1)
 
-    def test_an_empty_secret_file_accepts_a_token(self):
-        self.store("")
+    def test_an_empty_or_blank_secret_file_accepts_a_token(self):
+        for content in ("", "\n"):
+            with self.subTest(content=content):
+                self.notifications.clear()
+                self.store(content)
 
-        status, _ = self.handshake(FIRST)
+                status, _ = self.handshake(FIRST)
 
-        self.assertEqual(status, 200)
-        self.assertEqual(self.stored(), FIRST)
-        self.assertEqual(len(self.notifications), 1)
+                self.assertEqual(status, 200)
+                self.assertEqual(self.stored(), FIRST)
+                self.assertEqual(len(self.notifications), 1)
 
     def test_simultaneous_first_tokens_store_exactly_one_whole_secret(self):
-        """Every request sees the file missing before any of them creates it.
+        """The other requests arrive while the winner holds its newly created, still empty file.
 
-        Holding each request at the moment it creates the file, until all have arrived,
-        forces that interleaving instead of hoping the scheduler produces it."""
+        Making the winner linger there forces that interleaving instead of hoping the
+        scheduler produces it."""
         tokens = [f"secret_racer_{i}_" + "x" * 4000 for i in range(4)]
-        at_create = threading.Barrier(len(tokens))
         real_open = os.open
 
-        def open_after_everyone_looked(path, flags, *args):
+        def create_then_linger(path, flags, *args):
+            fd = real_open(path, flags, *args)
             if path == wr.TOKEN_FILE and flags & os.O_CREAT:
-                at_create.wait(timeout=5)
-            return real_open(path, flags, *args)
+                time.sleep(0.3)
+            return fd
 
         statuses = [None] * len(tokens)
 
@@ -139,7 +143,7 @@ class FirstSubscriptionTest(HandshakeTestCase):
             statuses[i] = self.handshake(tokens[i])[0]
 
         threads = [threading.Thread(target=go, args=(i,)) for i in range(len(tokens))]
-        with mock.patch.object(os, "open", open_after_everyone_looked):
+        with mock.patch.object(os, "open", create_then_linger):
             for t in threads:
                 t.start()
             for t in threads:
@@ -170,6 +174,8 @@ class StoredSecretTest(HandshakeTestCase):
 
         refusals = [m for m in self.logged if os.path.basename(wr.TOKEN_FILE) in m]
         self.assertEqual(len(refusals), 1, self.logged)
+        self.assertIn("already stored", refusals[0])
+        self.assertIn("delete", refusals[0])
 
     def test_events_signed_with_the_stored_secret_still_pass_and_the_attackers_fail(self):
         self.handshake(ATTACKER)
@@ -179,7 +185,7 @@ class StoredSecretTest(HandshakeTestCase):
 
 
 class MalformedTokenTest(HandshakeTestCase):
-    BAD = (None, 5, 1.5, True, {"a": "b"}, ["x"], "", "   ")
+    BAD = (None, 5, 1.5, True, {"a": "b"}, ["x"], "", "   ", "\ud800")
 
     def test_a_token_that_is_not_a_nonempty_string_is_refused_and_writes_nothing(self):
         for bad in self.BAD:

@@ -6,9 +6,9 @@ deployment puts in front of it. Three jobs:
 
 1. Subscription handshake: Notion POSTs {"verification_token": ...} once when a
    subscription is created — persist it (it doubles as the HMAC signing secret)
-   and ntfy it so the human can complete verification in the integration UI. Only
-   while no secret is stored: the request is unauthenticated, so a later one is
-   refused (409) and a new subscription starts by deleting the secret file.
+   and ntfy it so the human can complete verification in the integration UI. The
+   request is unauthenticated, so it is honoured only while no secret is stored: a
+   later one is refused (409), and a new subscription starts by deleting the secret file.
 2. Event intake: validate X-Notion-Signature (HMAC-SHA256 of the raw body with
    the verification token), append the event to _meta/state/webhook-events.jsonl,
    and route database lifecycle and property events to their queues.
@@ -465,29 +465,43 @@ def capture_loop():
                            f"{type(ex).__name__}: {ex}", "high")
 
 
+def is_storable_token(token):
+    """A non-blank string the secret file can hold. JSON can carry a string UTF-8 cannot
+    encode (a lone `\\ud800` escape), which would leave an empty secret file behind."""
+    if not isinstance(token, str) or not token.strip():
+        return False
+    try:
+        token.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def store_verification_token(token):
     """Persist `token` as the signing secret, only while none is stored; True if it was.
 
     The handshake arrives unauthenticated, so a stored secret must never be replaced by
-    it: whoever could replace the key could sign events and lock Notion out. A missing
-    file is created exclusively, so of several simultaneous first tokens exactly one wins
-    and none is written half-way over another; an empty file (a first write that died
-    before writing) is filled in place.
+    it: whoever could replace the key could sign events and lock Notion out. Under `_lock`
+    a second first token cannot see the file between its creation and its write, so of
+    several simultaneous ones exactly one wins and none is written over another. The
+    file is also created exclusively, and an empty one (a first write that died before
+    writing) is filled in place.
     """
-    try:
-        with open(TOKEN_FILE) as f:
-            if f.read().strip():
-                return False
-        flags = os.O_WRONLY | os.O_TRUNC
-    except FileNotFoundError:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    try:
-        fd = os.open(TOKEN_FILE, flags, 0o600)
-    except FileExistsError:
-        return False
-    with os.fdopen(fd, "w") as f:
-        f.write(token)
-    return True
+    with _lock:
+        try:
+            with open(TOKEN_FILE) as f:
+                if f.read().strip():
+                    return False
+            flags = os.O_WRONLY | os.O_TRUNC
+        except FileNotFoundError:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        try:
+            fd = os.open(TOKEN_FILE, flags, 0o600)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token)
+        return True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -520,7 +534,7 @@ class Handler(BaseHTTPRequestHandler):
         # one-time subscription handshake
         if "verification_token" in payload:
             token = payload["verification_token"]
-            if not isinstance(token, str) or not token.strip():
+            if not is_storable_token(token):
                 return self._respond(400, b"bad verification token")
             if not store_verification_token(token):
                 log("verification token refused: a secret is already stored; to accept a new "
