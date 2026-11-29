@@ -6,7 +6,9 @@ deployment puts in front of it. Three jobs:
 
 1. Subscription handshake: Notion POSTs {"verification_token": ...} once when a
    subscription is created — persist it (it doubles as the HMAC signing secret)
-   and ntfy it so the human can complete verification in the integration UI.
+   and ntfy it so the human can complete verification in the integration UI. Only
+   while no secret is stored: the request is unauthenticated, so a later one is
+   refused (409) and a new subscription starts by deleting the secret file.
 2. Event intake: validate X-Notion-Signature (HMAC-SHA256 of the raw body with
    the verification token), append the event to _meta/state/webhook-events.jsonl,
    and route database lifecycle and property events to their queues.
@@ -463,6 +465,31 @@ def capture_loop():
                            f"{type(ex).__name__}: {ex}", "high")
 
 
+def store_verification_token(token):
+    """Persist `token` as the signing secret, only while none is stored; True if it was.
+
+    The handshake arrives unauthenticated, so a stored secret must never be replaced by
+    it: whoever could replace the key could sign events and lock Notion out. A missing
+    file is created exclusively, so of several simultaneous first tokens exactly one wins
+    and none is written half-way over another; an empty file (a first write that died
+    before writing) is filled in place.
+    """
+    try:
+        with open(TOKEN_FILE) as f:
+            if f.read().strip():
+                return False
+        flags = os.O_WRONLY | os.O_TRUNC
+    except FileNotFoundError:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(TOKEN_FILE, flags, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "notion-mirror-hooks"
 
@@ -492,9 +519,13 @@ class Handler(BaseHTTPRequestHandler):
 
         # one-time subscription handshake
         if "verification_token" in payload:
-            fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(payload["verification_token"])
+            token = payload["verification_token"]
+            if not isinstance(token, str) or not token.strip():
+                return self._respond(400, b"bad verification token")
+            if not store_verification_token(token):
+                log("verification token refused: a secret is already stored; to accept a new "
+                    f"subscription, delete {TOKEN_FILE}, then create the subscription")
+                return self._respond(409, b"secret already stored")
             log("verification token received and stored")
             ntfy("Notion webhook: verification token received",
                  "Stored on the server. Return to the integration's webhook settings and "
