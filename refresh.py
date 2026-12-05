@@ -121,6 +121,31 @@ def jsave(path, obj):
     os.replace(tmp, path)
 
 
+# The receiver's files (see `mirror_root.webhook_folder`) are written by an account that may
+# plant a link at any of their names, so this engine reads them through `receiver_lines` and
+# `jload_receiver`, which treat a link as an absent file and say so once by name.
+
+def receiver_lines(path, **kwargs):
+    """The lines of one of the receiver's files; none when it is absent or a symbolic link."""
+    try:
+        f = mirror_root.open_no_follow(path, **kwargs)
+    except FileNotFoundError:
+        return
+    except mirror_root.LinkRefused as exc:
+        log(f"{exc}: read as absent")
+        return
+    with f:
+        yield from f
+
+
+def jload_receiver(path, default):
+    """`jload` for one of the receiver's files: a symbolic link there reads as absent."""
+    try:
+        return json.loads("".join(receiver_lines(path)))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
 #: Bytes in one path component on the filesystems the mirror lives on (ext4, btrfs).
 NAME_MAX = 255
 
@@ -1655,20 +1680,19 @@ def webhook_captures():
     if _WEBHOOK_CAPTURES is not None:
         return _WEBHOOK_CAPTURES
     out = {}
-    path = os.path.join(STATE, paths.CAPTURE)
-    if os.path.exists(path):
-        for ln in open(path):
-            try:
-                e = json.loads(ln)
-            except json.JSONDecodeError:
-                continue
-            for c in e.get("comments", []):
-                d = out.setdefault(e.get("page_id", ""), {})
-                key = c.get("id")
-                if key is None and None in d:
-                    continue  # an id-less capture has no identity to update by
-                d[key] = (e.get("anchor", "(page-level)"),
-                          dict(c, _captured_at=e.get("captured_at", "")))
+    path = mirror_root.webhook_file(STATE, paths.CAPTURE)
+    for ln in receiver_lines(path):
+        try:
+            e = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        for c in e.get("comments", []):
+            d = out.setdefault(e.get("page_id", ""), {})
+            key = c.get("id")
+            if key is None and None in d:
+                continue  # an id-less capture has no identity to update by
+            d[key] = (e.get("anchor", "(page-level)"),
+                      dict(c, _captured_at=e.get("captured_at", "")))
     _WEBHOOK_CAPTURES = {pid: list(d.values()) for pid, d in out.items()}
     return _WEBHOOK_CAPTURES
 
@@ -1811,23 +1835,20 @@ def content_edits():
     global _CONTENT_EDITS
     if _CONTENT_EDITS is not None:
         return _CONTENT_EDITS
-    base = os.path.join(STATE, "webhook-events.jsonl")
+    base = mirror_root.webhook_file(STATE, paths.EVENTS)
     out = {}
     for path in [f"{base}.{i}" for i in (3, 2, 1)] + [base]:
-        if not os.path.exists(path):
-            continue
-        with open(path, errors="replace") as f:
-            for ln in f:
-                if '"page.content_updated"' not in ln:
-                    continue
-                try:
-                    e = json.loads(ln)
-                except json.JSONDecodeError:
-                    continue
-                pid = undash(((e.get("entity") or {}).get("id")) or "")
-                ts = e.get("timestamp") or ""
-                if e.get("type") == "page.content_updated" and pid and ts > out.get(pid, ""):
-                    out[pid] = ts
+        for ln in receiver_lines(path, errors="replace"):
+            if '"page.content_updated"' not in ln:
+                continue
+            try:
+                e = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            pid = undash(((e.get("entity") or {}).get("id")) or "")
+            ts = e.get("timestamp") or ""
+            if e.get("type") == "page.content_updated" and pid and ts > out.get(pid, ""):
+                out[pid] = ts
     _CONTENT_EDITS = out
     return out
 
@@ -1836,22 +1857,19 @@ def webhook_deletions():
     """comment id32 -> date of its comment.deleted event, over every retained
     segment of the receiver's event log. The payload names the comment as the
     event's entity, which is all a fold needs to mark it."""
-    base = os.path.join(STATE, "webhook-events.jsonl")
+    base = mirror_root.webhook_file(STATE, paths.EVENTS)
     out = {}
     for path in [f"{base}.{i}" for i in (3, 2, 1)] + [base]:
-        if not os.path.exists(path):
-            continue
-        with open(path, errors="replace") as f:
-            for ln in f:
-                if '"comment.deleted"' not in ln:
-                    continue
-                try:
-                    e = json.loads(ln)
-                except json.JSONDecodeError:
-                    continue
-                cid = undash(((e.get("entity") or {}).get("id")) or "")
-                if e.get("type") == "comment.deleted" and cid:
-                    out[cid] = (e.get("timestamp") or e.get("received_at") or "")[:10]
+        for ln in receiver_lines(path, errors="replace"):
+            if '"comment.deleted"' not in ln:
+                continue
+            try:
+                e = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            cid = undash(((e.get("entity") or {}).get("id")) or "")
+            if e.get("type") == "comment.deleted" and cid:
+                out[cid] = (e.get("timestamp") or e.get("received_at") or "")[:10]
     return out
 
 
@@ -2690,8 +2708,8 @@ def consume_db_events(state, report, discovered):
     *.deleted on a known DB seeds a 404-strike (removal confirms this run
     instead of two runs); *.created/undeleted on unknown ids feed discovery
     (data_source events map through their parent database id)."""
-    path = os.path.join(STATE, "webhook-db-events.json")
-    events = jload(path, {})
+    path = mirror_root.webhook_file(STATE, paths.DB_EVENTS)
+    events = jload_receiver(path, {})
     if not events:
         return
     known = db_dirs()
@@ -2707,7 +2725,14 @@ def consume_db_events(state, report, discovered):
             discovered.add("db:" + target)
     if DRY_RUN:
         return
-    jsave(path, {})  # consumed (sweeps are the backstop for any race)
+    # Consumed (sweeps are the backstop for any race). The file is removed, not rewritten
+    # empty: an absent file reads as no events on both sides (the receiver's own reader
+    # starts from `{}` when it cannot open the file), and `jsave`'s `<name>.tmp` is a
+    # predictable name in a folder the receiver's account can write.
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
     log(f"consumed {len(events)} webhook db event(s)")
 
 
@@ -2721,7 +2746,7 @@ def check_webhook_liveness(report):
     3.2 days of the subscription (13,122 events) the largest inter-event gap was
     1.69h and p99 was 0.15h, and the daily job-feed refresh alone guarantees a
     burst per day."""
-    ev = os.path.join(STATE, "webhook-events.jsonl")
+    ev = mirror_root.webhook_file(STATE, paths.EVENTS)
     if not os.path.exists(ev):
         return
     quiet_h = (time.time() - os.path.getmtime(ev)) / 3600
@@ -2806,11 +2831,11 @@ def persist_discovery(discovered):
 
 
 def props_queue_path():
-    return os.path.join(STATE, "props-probe-queue.json")
+    return mirror_root.webhook_file(STATE, paths.PROPS_QUEUE)
 
 
 def props_processing_path():
-    return os.path.join(STATE, "props-probe-queue.processing.json")
+    return mirror_root.webhook_file(STATE, paths.PROPS_PROCESSING)
 
 
 def drain_props_probe(api, users, state, report, args, discovered=None):
@@ -2851,7 +2876,7 @@ def drain_props_probe(api, users, state, report, args, discovered=None):
                 os.replace(qp, pp)
             except OSError:
                 return
-        batch = [e for e in jload(pp, []) if isinstance(e, dict) and e.get("row")]
+        batch = [e for e in jload_receiver(pp, []) if isinstance(e, dict) and e.get("row")]
         for item in batch:
             rid = undash(item["row"])
             try:
@@ -3668,10 +3693,8 @@ def capture_parents():
     the entity whatever block the thread sat on; listing that page would find
     none of its block-anchored comments and mark every one resolved."""
     out = {}
-    path = os.path.join(STATE, paths.CAPTURE)
-    if not os.path.exists(path):
-        return out
-    for ln in open(path):
+    path = mirror_root.webhook_file(STATE, paths.CAPTURE)
+    for ln in receiver_lines(path):
         try:
             e = json.loads(ln)
         except json.JSONDecodeError:

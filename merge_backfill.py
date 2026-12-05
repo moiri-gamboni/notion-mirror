@@ -21,6 +21,7 @@ import os
 import re
 import sys
 
+import mirror_root
 import paths
 
 # `TOOLS` is this file's own directory — code, not data: it is where the sibling engine
@@ -31,23 +32,26 @@ R = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(R)
 
 TODAY = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-CAP = os.path.join(R.STATE, paths.CAPTURE)
+CAP = mirror_root.webhook_file(R.STATE, paths.CAPTURE)
 
 
 def load_captures():
     """page_id -> list of (anchor, comment) from backfill entries only."""
     out = {}
-    if not os.path.exists(CAP):
+    try:
+        f = mirror_root.open_for_tool(CAP)
+    except FileNotFoundError:
         return out
-    for ln in open(CAP):
-        try:
-            e = json.loads(ln)
-        except json.JSONDecodeError:
-            continue
-        if e.get("captured_at") != "backfill":
-            continue
-        for c in e.get("comments", []):
-            out.setdefault(e["page_id"], []).append((e.get("anchor", "(page-level)"), c))
+    with f:
+        for ln in f:
+            try:
+                e = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if e.get("captured_at") != "backfill":
+                continue
+            for c in e.get("comments", []):
+                out.setdefault(e["page_id"], []).append((e.get("anchor", "(page-level)"), c))
     return out
 
 

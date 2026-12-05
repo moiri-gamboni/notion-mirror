@@ -20,9 +20,12 @@ No caching: the environment and the files are re-read on every call. Tests, cron
 `refresh.sh` all change `$NOTION_MIRROR` under a live process, and two `isdir` calls are
 cheaper than reasoning about when a memo goes stale.
 """
+import errno
 import glob
 import os
+import stat
 import sys
+import tempfile
 
 ENV = "NOTION_MIRROR"
 ENV_FILE = os.path.expanduser("~/.config/notion-mirror/env")
@@ -40,7 +43,18 @@ FINGERPRINT = "workspace/_databases"
 CAPTURE = "webhook-comments-capture.jsonl"
 ROWS_STATUS = "rows-refresh-status.json"
 USERS = "users.json"
+#: The receiver's files (`webhook_folder` says where they are): the signing secret, the event
+#: log (its size-capped segments are `<name>.1` to `.3`), the capture log above, the probe
+#: queue and the file the engine renames it to while it drains it, the capture watermark and
+#: the database events.
 WEBHOOK_SECRET = "webhook-secret"
+EVENTS = "webhook-events.jsonl"
+PROPS_QUEUE = "props-probe-queue.json"
+PROPS_PROCESSING = "props-probe-queue.processing.json"
+OFFSET = "webhook-capture-offset.json"
+DB_EVENTS = "webhook-db-events.json"
+#: The receiver's own folder under the state folder, on a machine that has made one.
+WEBHOOK_DIR = "webhook"
 
 
 class MirrorError(RuntimeError):
@@ -123,6 +137,80 @@ def mirror_dir(env=None):
 def state_dir(root=None):
     """`<mirror>/_meta/state` — the engine's run state, the receiver's files, the markers."""
     return os.path.join(root or mirror_dir(), "_meta", "state")
+
+
+def webhook_folder(state):
+    """Where the receiver's files are: `<state>/webhook` when that is a directory, else
+    `state` itself.
+
+    A machine that runs the receiver as an account of its own makes the folder and lets
+    that account write it and nothing else of the mirror: the owner's jobs open the files
+    of the state folder by fixed names, and a link planted there would be followed with
+    the owner's rights. A machine that runs the receiver as the owner keeps its files in
+    `state`. The receiver and everything that reads its files ask this one question of the
+    same directory, so they cannot disagree; a setting would have to reach a sandboxed
+    unit and every cron line, timer and hand-run tool, and a mismatch would split the
+    files without a sound.
+    """
+    folder = os.path.join(state, WEBHOOK_DIR)
+    return folder if os.path.isdir(folder) else state
+
+
+def webhook_file(state, name):
+    """The path of the receiver's file `name` (one of the constants above) for `state`."""
+    return os.path.join(webhook_folder(state), name)
+
+
+class LinkRefused(OSError):
+    """A symbolic link stands where one of the receiver's files should be."""
+
+
+def open_no_follow(path, mode="r", **kwargs):
+    """`open(path, mode)` for mode "r", "rb" or "a" that refuses a symbolic link at `path`.
+
+    The receiver's account can plant a link in its folder, so every open of one of its
+    files by the owner's side goes through here: a job that followed the link would read
+    or append to whatever it points at with the owner's rights. A missing file is still
+    `FileNotFoundError`; a link, dangling or not, is `LinkRefused` naming it.
+    """
+    flags = {"r": os.O_RDONLY, "rb": os.O_RDONLY,
+             "a": os.O_WRONLY | os.O_APPEND | os.O_CREAT}[mode]
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW, 0o666)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise LinkRefused(f"{path} is a symbolic link") from None
+        raise
+    return os.fdopen(fd, mode, **kwargs)
+
+
+def open_for_tool(path, mode="r", **kwargs):
+    """`open_no_follow` for a hand-run tool: a link ends the run with a message naming it."""
+    try:
+        return open_no_follow(path, mode, **kwargs)
+    except LinkRefused as exc:
+        sys.exit(f"notion-mirror: {exc}; refusing to {'append to' if mode == 'a' else 'read'} it")
+
+
+def replace_file(path, data, mode_from):
+    """Replace `path` with `data` (bytes) through a new file made beside it and renamed over.
+
+    The temporary file has an unpredictable name, never `<name>.tmp`, which the receiver's
+    account could have planted as a link, and the rename replaces a link at `path` rather
+    than writing through it. The new file takes the permission bits of `mode_from`: in a
+    folder with a default ACL the group bits are the mask of the named entries, so this is
+    what keeps the receiver's write access to the file.
+    """
+    folder, name = os.path.split(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, stat.S_IMODE(os.lstat(mode_from).st_mode))
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)  # no half-made file left in a folder the account reads
+        raise
 
 
 def _unconfigured():

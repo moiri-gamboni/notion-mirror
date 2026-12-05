@@ -5,7 +5,8 @@ member (token_v2). The public integration API only ever returns OPEN comments;
 loadPageChunk returns resolved ones too, and runs on www.notion.so (not the
 IP-blocked file.notion.com), so no export/download is involved.
 
-Output: appends to _meta/state/webhook-comments-capture.jsonl in the exact shape
+Output: appends to webhook-comments-capture.jsonl in the receiver's folder
+(`mirror_root.webhook_folder`), refusing a symbolic link there, in the exact shape
 the daily refresh already consumes (webhook_captures / union_captured) — resolved
 threads land in the mirror annotated `[resolved/deleted ≤date]` via the existing
 merge, deduped by comment id. Idempotent + resumable (a progress file records
@@ -22,13 +23,14 @@ import time
 import urllib.error
 import urllib.request
 
+import mirror_root
 import paths
 
 NOTION = paths.NOTION
 STATE = paths.STATE
 META = os.path.join(paths.META, "pages-metadata.jsonl")
 DBS = paths.DBS
-OUT = os.path.join(STATE, paths.CAPTURE)
+OUT = mirror_root.webhook_file(STATE, paths.CAPTURE)
 PROGRESS = os.path.join(STATE, "backfill-progress.json")
 RPS = float(os.environ.get("BACKFILL_RPS", "2.0"))
 LIMIT = int(os.environ.get("BACKFILL_LIMIT", "0"))
@@ -300,13 +302,18 @@ def targets():
     return ids
 
 
+def open_capture_log():
+    """The capture log, for appending; a symbolic link at its name ends the run."""
+    return mirror_root.open_for_tool(OUT, "a")
+
+
 def main():
     done = set(json.load(open(PROGRESS)).get("done", [])) if os.path.exists(PROGRESS) else set()
     ids = [i for i in targets() if i not in done]
     if LIMIT:
         ids = ids[:LIMIT]
     log(f"backfill targets: {len(ids)} pages/rows (skipping {len(done)} done)")
-    outf = open(OUT, "a")
+    outf = open_capture_log()
     tot_res = tot_pages = 0
     for k, pid in enumerate(ids, 1):
         try:

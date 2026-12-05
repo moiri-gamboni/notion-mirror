@@ -10,24 +10,26 @@ deployment puts in front of it. Three jobs:
    request is unauthenticated, so it is honoured only while no secret is stored: a
    later one is refused (409), and a new subscription starts by deleting the secret file.
 2. Event intake: validate X-Notion-Signature (HMAC-SHA256 of the raw body with
-   the verification token), append the event to _meta/state/webhook-events.jsonl,
-   and route database lifecycle and property events to their queues.
+   the verification token), append the event to webhook-events.jsonl, and route
+   database lifecycle and property events to their queues.
 3. Capture thread: within ~a minute of a comment event, fetch the comment
    thread's content via the REST API (comments are capture-before-resolve: the
    API only returns open comments, so fetching promptly is what makes later
    resolution non-destructive) and append it, with its block anchor text and
-   containing page, to _meta/state/webhook-comments-capture.jsonl. The daily
-   refresh folds captures into the mirror without re-reading the page.
+   containing page, to webhook-comments-capture.jsonl. The daily refresh folds
+   captures into the mirror without re-reading the page.
 
-Stateless besides the _meta/state files; safe to restart any time. Events are
-at-most-once from Notion's side — the daily sweep remains the reconciliation
-backstop.
+Stateless besides its files (the secret, the event log, the capture log, the capture
+watermark and the two queues); safe to restart any time. Events are at-most-once from
+Notion's side — the daily sweep remains the reconciliation backstop.
 
-That state directory must already exist: `main` asserts it and refuses to start
-otherwise, and nothing here creates it. The individual files are still created on first
-write — the capture file has no other creator, so a fresh workspace would deadlock
-waiting for one — but the directory is the mount point's business, and creating it under
-an unmounted volume would hide every capture the moment it mounts.
+The files are in `<mirror>/_meta/state/webhook` when that directory exists, else in
+`_meta/state` (`mirror_root.webhook_folder`; the engine makes the same choice). That
+folder must already exist: `main` asserts it and refuses to start otherwise, and nothing
+here creates it. The individual files are still created on first write — the capture file
+has no other creator, so a fresh workspace would deadlock waiting for one — but the
+directory is the mount point's business, and creating it under an unmounted volume would
+hide every capture the moment it mounts.
 """
 import datetime as dt
 import getpass
@@ -54,21 +56,25 @@ import refresh
 from notion_core.runcfg import claude_config_token
 
 STATE = paths.STATE
-TOKEN_FILE = os.path.join(STATE, paths.WEBHOOK_SECRET)
-EVENTS = os.path.join(STATE, "webhook-events.jsonl")
-CAPTURE = os.path.join(STATE, paths.CAPTURE)
+# Where this receiver's files are: `<state>/webhook` on a machine that runs it as an account
+# of its own (the account writes that folder and nothing else of the mirror), else the state
+# folder itself. The engine asks the same question of the same directory.
+WEBHOOK = mirror_root.webhook_folder(STATE)
+TOKEN_FILE = os.path.join(WEBHOOK, paths.WEBHOOK_SECRET)
+EVENTS = os.path.join(WEBHOOK, paths.EVENTS)
+CAPTURE = os.path.join(WEBHOOK, paths.CAPTURE)
 # Never probe-queue.json: refresh.py rewrites that file wholesale from memory at
 # end of run, so anything appended here during a multi-hour nightly would be
 # erased. A separate file makes that structurally impossible.
-PROPS_QUEUE = os.path.join(STATE, "props-probe-queue.json")
+PROPS_QUEUE = os.path.join(WEBHOOK, paths.PROPS_QUEUE)
 # base URL lives in refresh.Api; only the API version is ours to pin here
 VER = refresh.VER_LATEST
 PORT = 8098
 PATH_PREFIX = "/notion"
 
 _lock = threading.Lock()
-OFFSET = os.path.join(STATE, "webhook-capture-offset.json")
-DB_EVENTS = os.path.join(STATE, "webhook-db-events.json")
+OFFSET = os.path.join(WEBHOOK, paths.OFFSET)
+DB_EVENTS = os.path.join(WEBHOOK, paths.DB_EVENTS)
 
 # Requests/second this process paces itself to. The integration token's ~3 rps
 # average is shared with the nightly mirror (3.0) and tasksync (2.0); every
@@ -486,6 +492,11 @@ def store_verification_token(token):
     several simultaneous ones exactly one wins and none is written over another. The
     file is also created exclusively, and an empty one (a first write that died before
     writing) is filled in place.
+
+    It is created `0o640`, not `0o600`: where the receiver's folder carries a default ACL
+    (a machine that runs it as an account of its own), the group bits of the creation mode
+    become the mask of the owner's named entry, so the owner can read the token with a plain
+    `cat` to paste into Notion's Verify dialog. Elsewhere the file is the user's own either way.
     """
     with _lock:
         try:
@@ -496,7 +507,7 @@ def store_verification_token(token):
         except FileNotFoundError:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         try:
-            fd = os.open(TOKEN_FILE, flags, 0o600)
+            fd = os.open(TOKEN_FILE, flags, 0o640)
         except FileExistsError:
             return False
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -546,7 +557,7 @@ class Handler(BaseHTTPRequestHandler):
             ntfy("Notion webhook: verification token received",
                  "Stored on the server. Return to the integration's webhook settings and "
                  "click Verify — Notion checks the endpoint echo automatically; if it asks "
-                 "for the token, it's in notion/_meta/state/webhook-secret.", "high")
+                 f"for the token, it's in {TOKEN_FILE}.", "high")
             return self._respond(200)
 
         # signature check on real events
@@ -578,13 +589,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    # The state directory is asserted, never created. This process is a daemon started by
-    # systemd against a `nofail` bind mount: if `notion/` is not mounted, creating the
-    # directory would put captures — the only copy of a block-anchored comment thread —
-    # under the mount point, where the mount hides them and the drain never sees them.
-    # Refusing to start is what makes that a restart loop the unit reports.
-    if not os.path.isdir(STATE):
-        log(f"refusing to start: {STATE} is not a directory "
+    # The folder the files go in is asserted, never created. This process is a daemon
+    # started by systemd against a `nofail` bind mount: if `notion/` is not mounted,
+    # creating the directory would put captures — the only copy of a block-anchored comment
+    # thread — under the mount point, where the mount hides them and the drain never sees
+    # them. Refusing to start is what makes that a restart loop the unit reports.
+    if not os.path.isdir(WEBHOOK):
+        log(f"refusing to start: {WEBHOOK} is not a directory "
             "(is the mirror volume mounted?)")
         return 1
     # The token is read here, once, and not lazily on the first comment event: read

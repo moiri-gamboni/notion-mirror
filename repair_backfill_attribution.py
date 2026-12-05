@@ -27,9 +27,9 @@ import collections
 import importlib.util
 import json
 import os
-import shutil
 import sys
 
+import mirror_root
 import paths
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -46,7 +46,7 @@ R = _load("refresh", "refresh.py")
 MB = _load("merge_backfill", "merge_backfill.py")
 BF = _load("backfill", "backfill_resolved_comments.py")
 
-CAP = os.path.join(R.STATE, paths.CAPTURE)
+CAP = mirror_root.webhook_file(R.STATE, paths.CAPTURE)
 undash, dashed, val = BF.undash, BF.dashed, BF.val
 
 
@@ -61,7 +61,7 @@ def key_of(bullet):
 
 def load_backfill_entries():
     out = []
-    with open(CAP) as f:
+    with mirror_root.open_for_tool(CAP) as f:
         for ln in f:
             ln = ln.strip()
             if not ln:
@@ -72,6 +72,17 @@ def load_backfill_entries():
                 continue
             out.append(e)
     return out
+
+
+def write_captures(entries):
+    """Keep the log as `.pre-repair`, then replace it with `entries`: both are new files
+    renamed over their names, so a link planted at either name is replaced, never written
+    through, and each keeps the permission bits of the log (the receiver's access)."""
+    with mirror_root.open_for_tool(CAP, "rb") as f:
+        old = f.read()
+    mirror_root.replace_file(CAP + ".pre-repair", old, mode_from=CAP)
+    new = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
+    mirror_root.replace_file(CAP, new.encode("utf-8"), mode_from=CAP)
 
 
 def fetch_records(table, ids):
@@ -262,10 +273,7 @@ def main():
 
     if updates:
         R.update_comments_md(updates, R.new_report("backfill-repair"))
-    shutil.copy2(CAP, CAP + ".pre-repair")
-    with open(CAP, "w") as f:
-        for e in new_entries:
-            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    write_captures(new_entries)
     print(f"\napplied. captures rewritten ({len(new_entries)} entries); "
           f"previous kept at {os.path.basename(CAP)}.pre-repair")
 

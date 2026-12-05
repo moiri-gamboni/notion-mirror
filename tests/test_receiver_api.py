@@ -294,7 +294,7 @@ class NoTokenStartup(unittest.TestCase):
     def test_main_refuses_before_binding_a_socket(self):
         logged = []
         with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as cfg, \
-             mock.patch.object(wr, "STATE", state), \
+             mock.patch.object(wr, "WEBHOOK", state), \
              mock.patch.object(wr, "log", logged.append), \
              mock.patch.object(wr, "ThreadingHTTPServer") as server, \
              mock.patch.object(wr.threading, "Thread") as thread, \

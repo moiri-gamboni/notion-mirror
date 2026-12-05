@@ -62,6 +62,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import coverage_backfill  # noqa: E402  (the engine dir is not a package) — the lock helper
+import mirror_root  # noqa: E402
 import paths  # noqa: E402
 import refresh  # noqa: E402
 
@@ -106,14 +107,16 @@ class Sources:
         self.users = refresh.jload(os.path.join(state_dir, paths.USERS), {})
         self.claimed = {}       # comment id -> page, from the repaired log only
         self.counts = collections.Counter()
-        self._read(os.path.join(state_dir, CAPTURE_NAME), trusted=True)
+        self._read(mirror_root.webhook_file(state_dir, CAPTURE_NAME), trusted=True)
         if use_pre_repair:
-            self._read(os.path.join(state_dir, PRE_REPAIR_NAME), trusted=False)
+            self._read(mirror_root.webhook_file(state_dir, PRE_REPAIR_NAME), trusted=False)
 
     def _read(self, path, trusted):
-        if not os.path.exists(path):
+        try:
+            f = mirror_root.open_for_tool(path, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
             return
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with f:
             for ln in f:
                 try:
                     e = json.loads(ln)

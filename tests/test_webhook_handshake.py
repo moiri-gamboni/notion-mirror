@@ -103,13 +103,25 @@ class HandshakeTestCase(unittest.TestCase):
 
 class FirstSubscriptionTest(HandshakeTestCase):
 
-    def test_first_token_is_stored_owner_only_and_notified_once(self):
+    def test_first_token_is_stored_group_readable_and_notified_once(self):
+        # group-readable on purpose: under the folder's default ACL the group bits of the
+        # creation mode become the mask of the owner's named entry, which is what lets
+        # the owner read the token with a plain `cat`
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+
         status, _ = self.handshake(FIRST)
 
         self.assertEqual(status, 200)
         self.assertEqual(self.stored(), FIRST)
-        self.assertEqual(os.stat(wr.TOKEN_FILE).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(wr.TOKEN_FILE).st_mode & 0o777, 0o640)
         self.assertEqual(len(self.notifications), 1)
+
+    def test_the_notification_names_the_file_the_token_is_in(self):
+        self.handshake(FIRST)
+
+        message = self.notifications[0][0][1]
+        self.assertIn(wr.TOKEN_FILE, message)
 
     def test_an_empty_or_blank_secret_file_accepts_a_token(self):
         for content in ("", "\n"):
