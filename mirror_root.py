@@ -206,7 +206,8 @@ def replace_file(path, data, mode_from):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, stat.S_IMODE(os.lstat(mode_from).st_mode))
+            # By descriptor, not by name: the account can swap the name for a link.
+            os.fchmod(f.fileno(), stat.S_IMODE(os.lstat(mode_from).st_mode))
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)  # no half-made file left in a folder the account reads
