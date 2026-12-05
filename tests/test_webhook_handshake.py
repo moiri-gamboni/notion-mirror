@@ -13,6 +13,7 @@ import hmac
 import http.client
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -231,6 +232,47 @@ class NonObjectBodyTest(HandshakeTestCase):
                     self.assertFalse(os.path.exists(wr.EVENTS))
                     self.assertEqual(self.notifications, [])
         self.assertEqual(self.stored(), FIRST)
+
+
+class RequestLogTest(HandshakeTestCase):
+    """What a client sends reaches the log only as one bounded line without control
+    characters: the journal starts a new record at a newline or a NUL and after 48K, and a
+    reader that goes by how a record starts must never be handed one that starts with a
+    client's bytes."""
+
+    def raw(self, request):
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as s:
+            s.sendall(request)
+            s.settimeout(10)
+            answer = b""
+            try:
+                while chunk := s.recv(65536):
+                    answer += chunk
+            except TimeoutError:
+                pass
+        return answer
+
+    def test_control_characters_in_a_request_line_are_escaped(self):
+        self.raw(b"GET /x\x00[12:00:00] giving up capture for ab12 HTTP/1.1\r\n\r\n")
+
+        self.assertTrue(self.logged)
+        for line in self.logged:
+            self.assertFalse([c for c in line if ord(c) < 32 or ord(c) == 127], repr(line))
+        self.assertTrue([m for m in self.logged if "\\x00[12:00:00]" in m], self.logged)
+
+    def test_a_long_request_line_is_cut(self):
+        self.raw(b"GET /" + b"a" * 60000 + b" HTTP/1.1\r\n\r\n")
+
+        self.assertTrue(self.logged)
+        self.assertLessEqual(max(len(m) for m in self.logged), wr.LOG_LINE_MAX)
+
+    def test_a_content_length_that_is_no_size_is_refused_without_a_traceback(self):
+        for bad in (b"abc", b"-1", b"a" * 50000):
+            with self.subTest(bad=bad[:10]):
+                answer = self.raw(b"POST " + wr.PATH_PREFIX.encode() + b" HTTP/1.1\r\nContent-Length: "
+                                  + bad + b"\r\n\r\n")
+                self.assertTrue(answer.startswith(b"HTTP/1.0 400 ") or answer.startswith(b"HTTP/1.1 400 "),
+                                answer[:80])
 
 
 class EventIntakeTest(HandshakeTestCase):

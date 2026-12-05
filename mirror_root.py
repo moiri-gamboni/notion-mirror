@@ -162,25 +162,34 @@ def webhook_file(state, name):
 
 
 class LinkRefused(OSError):
-    """A symbolic link stands where one of the receiver's files should be."""
+    """Something other than a regular file stands where one of the receiver's files should
+    be: a symbolic link, a FIFO, a directory."""
 
 
 def open_no_follow(path, mode="r", **kwargs):
-    """`open(path, mode)` for mode "r", "rb" or "a" that refuses a symbolic link at `path`.
+    """`open(path, mode)` for mode "r", "rb" or "a" that opens a regular file or nothing.
 
-    The receiver's account can plant a link in its folder, so every open of one of its
-    files by the owner's side goes through here: a job that followed the link would read
-    or append to whatever it points at with the owner's rights. A missing file is still
-    `FileNotFoundError`; a link, dangling or not, is `LinkRefused` naming it.
+    The receiver's account can plant what it likes in its folder, so every open of one of
+    its files by the owner's side goes through here: a job that followed a link would read
+    or append to whatever it points at with the owner's rights, and one that opened a FIFO
+    would wait for a writer that never comes, holding the mirror lock. A missing file is
+    still `FileNotFoundError`; a link, dangling or not, or anything else that is not a
+    regular file is `LinkRefused` naming it.
     """
     flags = {"r": os.O_RDONLY, "rb": os.O_RDONLY,
              "a": os.O_WRONLY | os.O_APPEND | os.O_CREAT}[mode]
     try:
-        fd = os.open(path, flags | os.O_NOFOLLOW, 0o666)
+        # O_NONBLOCK: the open of a FIFO returns at once; on a regular file it changes nothing.
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise LinkRefused(f"{path} is a symbolic link") from None
+        if exc.errno in (errno.ENXIO, errno.EISDIR):  # a FIFO or a directory, opened to append
+            raise LinkRefused(f"{path} is not a regular file") from None
         raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise LinkRefused(f"{path} is not a regular file")
     return os.fdopen(fd, mode, **kwargs)
 
 

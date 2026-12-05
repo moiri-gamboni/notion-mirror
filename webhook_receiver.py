@@ -72,6 +72,10 @@ VER = refresh.VER_LATEST
 PORT = 8098
 PATH_PREFIX = "/notion"
 
+#: The longest line `Handler.log_message` writes, and the characters it escapes there.
+LOG_LINE_MAX = 2000
+_ESCAPE_CONTROL = {c: f"\\x{c:02x}" for c in [*range(32), 127]}
+
 _lock = threading.Lock()
 OFFSET = os.path.join(WEBHOOK, paths.OFFSET)
 DB_EVENTS = os.path.join(WEBHOOK, paths.DB_EVENTS)
@@ -518,8 +522,15 @@ def store_verification_token(token):
 class Handler(BaseHTTPRequestHandler):
     server_version = "notion-mirror-hooks"
 
-    def log_message(self, fmt, *args):  # route to our logger
-        log(fmt % args)
+    def log_message(self, fmt, *args):
+        """Route the server's own lines (each request, each refused one) to our logger.
+
+        They carry the client's request line. The journal starts a new record at a newline
+        or a NUL and after 48K, and whoever reads it by how a record starts (a health check
+        relaying this receiver's notices) must never meet a record that starts with a
+        client's bytes: the line is cut and its control characters are escaped.
+        """
+        log((fmt % args)[:LOG_LINE_MAX].translate(_ESCAPE_CONTROL))
 
     def _respond(self, code, body=b"ok"):
         self.send_response(code)
@@ -533,7 +544,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.path.startswith(PATH_PREFIX):
             return self._respond(404, b"not found")
-        n = int(self.headers.get("Content-Length", 0))
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            n = -1
+        if n < 0:  # no size: answered, not left to a traceback that would print the header
+            return self._respond(400, b"bad length")
         if n > 1_000_000:
             return self._respond(413, b"too large")
         body = self.rfile.read(n)

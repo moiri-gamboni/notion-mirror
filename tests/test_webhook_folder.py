@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -311,6 +312,34 @@ class OpenNoFollow(unittest.TestCase):
     def test_an_absent_file_is_still_an_absent_file(self):
         with self.assertRaises(FileNotFoundError):
             mirror_root.open_no_follow(os.path.join(self.tmp, "absent"))
+
+    def test_a_fifo_is_refused_without_waiting_for_a_writer(self):
+        # A read-only open of a FIFO blocks until someone opens it for writing, so a job
+        # that opened one planted at a receiver name would hang holding the mirror lock.
+        path = os.path.join(self.tmp, "name")
+        os.mkfifo(path)
+        outcome = []
+
+        def attempt():
+            try:
+                mirror_root.open_no_follow(path).close()
+                outcome.append("opened")
+            except mirror_root.LinkRefused as exc:
+                outcome.append(str(exc))
+
+        t = threading.Thread(target=attempt, daemon=True)
+        t.start()
+        t.join(5)
+        if t.is_alive():
+            os.close(os.open(path, os.O_WRONLY))  # release the blocked reader
+            self.fail("the open waited for a writer")
+        self.assertEqual(outcome, [f"{path} is not a regular file"])
+
+    def test_a_directory_is_refused(self):
+        path = os.path.join(self.tmp, "name")
+        os.mkdir(path)
+        with self.assertRaises(mirror_root.LinkRefused):
+            mirror_root.open_no_follow(path)
 
 
 class ToolsRefuseALink(EngineSandbox):
