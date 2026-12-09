@@ -73,6 +73,17 @@ A scheduler that resolves which rows to refresh belongs to whatever tool owns th
 - **Two writers.** `refresh.py` exits 3 without writing when another writer holds `~/.locks/notion-mirror-internal`; wait for it, or run through `refresh.sh`.
 - **The mirror volume is not mounted.** Every writer refuses at import with the resolver's message; the dead-man reports one line, `mirror alarms unavailable: …`.
 
+### How to restore the names of removed users
+
+Notion sends a user who was removed from the workspace as a bare id, so the mirror shows the name it recorded while Notion still sent it (see [About the renderer's fidelity](#about-the-renderers-fidelity)). A user removed before the mirror had recorded their name shows as a raw id in people cells. When the mirror's git history still has the name, read it back from there:
+
+```bash
+python3 names_from_history.py            # which ids have no name, and the name history gives each; writes nothing
+python3 names_from_history.py --apply    # record those names in _meta/state/users.json
+```
+
+Read the report before applying: each name comes from the same cell in an older commit, and an id listed with a second name (`elsewhere: …`) read differently in another of its cells, as after a rename. A name is wrong when a cell was handed to someone else who was then removed, both between two of the commits read; and a name that contains `, ` is never found. The next daily run then renders the cells, row titles and file names with the names, and every @-mention of the same users in them. Row bodies and page text change only when they are read from Notion again: name the rows (`./refresh.sh rows <id>,<id>`) to have them now, or wait for their next edit; comments follow with the rolling comment audit. An id the report lists as never named was removed before the mirror first saw it, and stays as it is.
+
 ### How to change the renderer
 
 1. Make the change in `notion_core/walker.py` or `notion_core/richtext.py`.
@@ -150,6 +161,7 @@ Refusals: the nightly modes route through `fail()` (a high-priority ntfy, exit 1
 | `coverage_backfill.py` | Closes the census's to-backfill set with the engine's own capture code; `--dry-run`, `--budget N`, `--slice N`, `--only <db-id>`, `--report`. Takes the writer lock; never commits. |
 | `migrate_comment_ids.py` | Stamps comment ids onto bullets already on disk; dry-run by default, `--apply`, `--refetch --budget N`, `--report`, `--include-comments-md`. |
 | `merge_backfill.py`, `backfill_resolved_comments.py`, `repair_backfill_attribution.py` | Standalone comment-record writers over the capture log; each takes the writer lock. |
+| `names_from_history.py` | Fills `users.json` with the names of removed users that the mirror's git history still holds: for each people cell holding an id without a name, the same cell in the newest commit of each ISO week, newest first, counted only when every other person in it reads the same; `--apply` writes, taking the writer lock for the write. No API request. |
 | `capture_fixtures.py` | Renderer fixtures: `capture` (live, ~1 rps, read-only, strips signed-URL credentials, never overwrites), `synthetic` (`--force` rewrites every hand-authored entry), `expected` (re-renders the golden output), `trim`. |
 | `changelog-prompt.md` | The changelog-analysis prompt, addressed to a model running inside the mirror repository: it reads the run report, the staged diff, `../tasks/.sync/ls.md` when a task-tracking checkout sits around the mirror, and the appended reader context; ranks by the reader's lane, compresses the rest, flags mirror-health issues. |
 | `changelog-system-prompt.md` | The analysis call's own system prompt: unattended, read-only tools, and the note as the whole final message. `--safe-mode` keeps the user's CLAUDE.md and the rest of their session out of the call, so everything it knows about the reader comes from `changelog-prompt.md` and the appended reader context. |
@@ -175,6 +187,7 @@ python3 coverage_backfill.py --dry-run               # what the backfill would f
 python3 coverage_backfill.py --budget 4000           # fetch a budgeted slice of it
 python3 migrate_comment_ids.py                       # id-stamp coverage over row bullets, no writes
 python3 migrate_comment_ids.py --apply --refetch --budget 3000
+python3 names_from_history.py                        # names of removed users the history still holds
 python3 row_floor.py                                 # would the current tree be allowed to commit?
 python3 rows_status.py --check                       # the dead-man
 python3 mirror_root.py                               # where the mirror is (exit 2 + the refusal otherwise)
