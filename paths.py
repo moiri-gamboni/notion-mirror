@@ -24,7 +24,7 @@ import os
 
 import mirror_root
 from mirror_root import (CAPTURE, DB_EVENTS, EVENTS, OFFSET, PROPS_PROCESSING,  # noqa: F401 — re-exported
-                         PROPS_QUEUE, ROWS_STATUS, USERS, WEBHOOK_SECRET)
+                         NAMES_SEEN, PROPS_QUEUE, ROWS_STATUS, USERS, WEBHOOK_SECRET)
 
 #: The nightly's own run marker under `_meta/state`; nothing outside the engine reads it.
 LAST_RUN = "last-run.json"

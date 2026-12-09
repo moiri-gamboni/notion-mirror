@@ -69,8 +69,8 @@ class HistoryCase(unittest.TestCase):
     def find(self, names=None):
         return nfh.find_names(self.root, self.dbs, names or {})
 
-    def users(self, mapping=None):
-        path = os.path.join(self.state, "users.json")
+    def users(self, mapping=None, name="users.json"):
+        path = os.path.join(self.state, name)
         if mapping is not None:
             with open(path, "w") as f:
                 json.dump(mapping, f)
@@ -156,25 +156,40 @@ class Main(HistoryCase):
             code = nfh.main(list(argv), root=self.root)
         return code, out.getvalue()
 
+    def seen(self, mapping=None):
+        if mapping is None and not os.path.exists(os.path.join(self.state, "names-seen.json")):
+            return None
+        return self.users(mapping, "names-seen.json")
+
     def test_without_apply_it_reports_and_writes_nothing(self):
         code, out = self.run_main()
         self.assertEqual(code, 0)
         self.assertIn(f"{GONE}  Former Member", out)
         self.assertIn(NEVER_NAMED, out)
         self.assertEqual(self.users(), {"kept": "Kept", GONE: GONE})
+        self.assertIsNone(self.seen())
 
-    def test_apply_records_the_names_and_keeps_the_rest(self):
+    def test_apply_records_the_names_among_the_names_seen(self):
+        self.seen({"other": "Seen Before"})
         code, _out = self.run_main("--apply")
         self.assertEqual(code, 0)
-        self.assertEqual(self.users(), {"kept": "Kept", GONE: "Former Member"})
+        self.assertEqual(self.seen(), {"other": "Seen Before", GONE: "Former Member"})
+        self.assertEqual(self.users(), {"kept": "Kept", GONE: GONE}, "the map is not written")
+
+    def test_an_id_with_a_name_seen_is_not_searched_for(self):
+        self.seen({GONE: "Name Seen"})
+        code, out = self.run_main("--apply")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Former Member", out)
+        self.assertEqual(self.seen(), {GONE: "Name Seen"})
 
     def test_apply_keeps_a_name_a_refresh_recorded_while_it_read_the_history(self):
         def refresh_ends():
-            self.users({"kept": "Kept", GONE: "Name Seen Since"})
+            self.seen({GONE: "Name Seen Since"})
         with mock.patch.object(nfh.refresh, "take_lock", refresh_ends):
             code, _out = self.run_main("--apply")
         self.assertEqual(code, 0)
-        self.assertEqual(self.users(), {"kept": "Kept", GONE: "Name Seen Since"})
+        self.assertEqual(self.seen(), {GONE: "Name Seen Since"})
 
     def test_apply_refuses_while_another_writer_holds_the_mirror(self):
         import fcntl
@@ -182,7 +197,7 @@ class Main(HistoryCase):
             fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             code, _out = self.run_main("--apply")
         self.assertEqual(code, 3)
-        self.assertEqual(self.users(), {"kept": "Kept", GONE: GONE})
+        self.assertIsNone(self.seen())
 
 
 if __name__ == "__main__":

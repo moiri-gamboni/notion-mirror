@@ -9,10 +9,14 @@ payloads: a person or a mention that arrives named is recorded there.
 
 Payload shapes follow live page and block reads of 2026-12-09, ids and names invented.
 """
+import json
 import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -42,8 +46,12 @@ def mention(uid, name=None):
             "href": None}
 
 
-def directory():
-    return Directory({GONE: "Former Member", MEMBER: "Old Name"})
+def directory(seen=None):
+    """The engine's user directory: the map of `users.json`, and the names seen in
+    payloads (`names-seen.json`), which the renderers feed."""
+    users = Directory({GONE: "Former Member", MEMBER: "Old Name"})
+    users.seen = dict(seen or {})
+    return users
 
 
 class MentionsOfRemovedUsers(unittest.TestCase):
@@ -92,31 +100,70 @@ class MentionsOfRemovedUsers(unittest.TestCase):
 
 
 class NamesAreKept(unittest.TestCase):
+    """A name a payload embeds goes to the names seen, never to the map: the map is
+    also what turns a typed name back into an id for a write to Notion, where every
+    account added under a name a member also carries makes that name ambiguous."""
+
     def test_a_named_person_in_a_cell_is_recorded(self):
         users = directory()
         cell(people({"object": "user", "id": MEMBER, "name": "New Name"},
                     {"object": "user", "id": UNKNOWN, "name": "First Seen"}), users)
-        self.assertEqual(users.map[MEMBER], "New Name")
-        self.assertEqual(users.map[UNKNOWN], "First Seen")
+        self.assertEqual(users.seen, {MEMBER: "New Name", UNKNOWN: "First Seen"})
 
     def test_created_by_is_recorded(self):
         users = directory()
         cell({"type": "created_by",
               "created_by": {"object": "user", "id": UNKNOWN, "name": "First Seen"}}, users)
-        self.assertEqual(users.map[UNKNOWN], "First Seen")
+        self.assertEqual(users.seen, {UNKNOWN: "First Seen"})
 
     def test_a_named_mention_is_recorded(self):
         users = directory()
         rich_md([mention(UNKNOWN, "First Seen")], users)
         plain([mention(MEMBER, "New Name")], users)
-        self.assertEqual(users.map[UNKNOWN], "First Seen")
-        self.assertEqual(users.map[MEMBER], "New Name")
+        self.assertEqual(users.seen, {UNKNOWN: "First Seen", MEMBER: "New Name"})
 
     def test_a_nameless_reference_records_nothing(self):
         users = directory()
         cell(people(bare(UNKNOWN)), users)
         plain([mention(UNKNOWN)], users)
-        self.assertEqual(users.map, directory().map)
+        self.assertEqual(users.seen, {})
+
+    def test_the_map_is_left_as_it_was(self):
+        users = directory()
+        cell(people({"object": "user", "id": MEMBER, "name": "New Name"},
+                    {"object": "user", "id": UNKNOWN, "name": "First Seen"}), users)
+        rich_md([mention(UNKNOWN, "First Seen")], users)
+        self.assertEqual(users.map, {GONE: "Former Member", MEMBER: "Old Name"})
+
+    def test_a_directory_that_keeps_no_names_seen_records_nothing(self):
+        users = Directory({GONE: "Former Member"})
+        cell(people({"object": "user", "id": UNKNOWN, "name": "First Seen"}), users)
+        plain([mention(MEMBER, "New Name")], users)
+        self.assertEqual(vars(users), {"map": {GONE: "Former Member"}})
+
+    def test_a_nameless_reference_reads_the_names_seen(self):
+        users = directory(seen={UNKNOWN: "First Seen"})
+        self.assertEqual(cell(people(bare(UNKNOWN)), users), "First Seen")
+        self.assertEqual(plain([mention(UNKNOWN)], users), "@First Seen")
+
+    def test_a_name_seen_is_newer_than_the_maps(self):
+        users = directory(seen={MEMBER: "New Name"})
+        self.assertEqual(cell(people(bare(MEMBER)), users), "New Name")
+
+    def test_the_names_seen_are_saved_in_a_file_of_their_own(self):
+        state = tempfile.mkdtemp(prefix="nm-users-")
+        self.addCleanup(shutil.rmtree, state, ignore_errors=True)
+        with open(os.path.join(state, "users.json"), "w") as f:
+            json.dump({MEMBER: "Old Name"}, f)
+        with mock.patch.object(refresh, "STATE", state):
+            users = refresh.Users(api=None)
+            cell(people({"object": "user", "id": UNKNOWN, "name": "First Seen"}), users)
+            users.save()
+            again = refresh.Users(api=None)
+        with open(os.path.join(state, "users.json")) as f:
+            self.assertEqual(json.load(f), {MEMBER: "Old Name"})
+        self.assertEqual(again.seen, {UNKNOWN: "First Seen"})
+        self.assertEqual(cell(people(bare(UNKNOWN)), again), "First Seen")
 
 
 class WhereMentionsRender(unittest.TestCase):

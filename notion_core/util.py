@@ -30,19 +30,26 @@ def log(msg):
 def user_name(ref, users):
     """The name of a user reference (`{"id": …, "name": …}`), or `""` when none is known.
 
-    A name the payload embeds is the answer, and is recorded in the user directory
-    (`users.map`, the mirror's `users.json`) for the day the payload stops carrying
-    it: Notion sends a user removed from the workspace as a bare id, in a people
-    value and in an @-mention alike, and 404s a lookup of it. A reference without a
-    name reads the directory. An id the directory maps to itself is a lookup that
-    failed, not a name. A map read and write only: rendering never resolves users
-    via the API (`users.name` is for metadata and comment authors)."""
-    names = getattr(users, "map", None)
+    A name the payload embeds is the answer, and is recorded among the names seen
+    (`users.seen`, the mirror's `names-seen.json`) for the day the payload stops
+    carrying it: Notion sends a user removed from the workspace as a bare id, in a
+    people value and in an @-mention alike, and 404s a lookup of it. A reference
+    without a name reads the names seen, then the user directory (`users.map`, the
+    mirror's `users.json`), where an id mapped to itself is a lookup that failed,
+    not a name. Reads and writes of the two maps only: rendering never resolves
+    users via the API (`users.name` is for metadata and comment authors).
+
+    The names seen are not put in the directory because it is read the other way
+    round too: a tool that writes a people property resolves a typed name to an id
+    through it, and refuses a name two ids carry. Every guest and former account of
+    a member recorded there under the member's name would make that name unusable.
+    A `users` with no `seen` (such a tool's own) records nothing."""
+    seen = getattr(users, "seen", None)
     uid = ref.get("id", "")
     name = ref.get("name")
     if name:
-        if names is not None and uid:
-            names[uid] = name
+        if seen is not None and uid:
+            seen[uid] = name
         return name
-    kept = (names or {}).get(uid)
+    kept = (seen or {}).get(uid) or (getattr(users, "map", None) or {}).get(uid)
     return kept if kept and kept != uid else ""

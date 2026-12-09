@@ -177,6 +177,10 @@ class Users:
         self.api = api
         self.path = os.path.join(STATE, paths.USERS)
         self.map = jload(self.path, {})
+        # uuid -> the name a payload last carried: what the renderers record and
+        # read for a user Notion no longer names (`notion_core.util.user_name`)
+        self.seen_path = os.path.join(STATE, paths.NAMES_SEEN)
+        self.seen = jload(self.seen_path, {})
 
     def name(self, ref):
         if not ref:
@@ -199,6 +203,7 @@ class Users:
 
     def save(self):
         jsave(self.path, self.map)
+        jsave(self.seen_path, self.seen)
 
 
 # ---------------------------------------------------------------- attachments

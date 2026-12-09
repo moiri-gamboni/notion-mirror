@@ -2,26 +2,28 @@
 """Names of removed users, read back from the mirror's own git history.
 
 Notion sends a user removed from the workspace as a bare id, and the engine shows
-the name `users.json` kept from the time the payloads still carried it. A user who
-was removed before the engine had recorded their name has none there, so their
-people cells read as raw ids. The mirror's history often still has the name: the
-same cell, in a commit made while Notion sent it. This reads it from there.
+the name it kept from the time the payloads still carried it (`names-seen.json`,
+or `users.json`). A user who was removed before the engine had recorded their name
+has none, so their people cells read as raw ids. The mirror's history often still
+has the name: the same cell, in a commit made while Notion sent it. This reads it
+from there.
 
 For every people cell (`people`, `created_by`, `last_edited_by` columns, by the
-database's `_schema.json`) that holds an id `users.json` has no name for, it reads
-the same row and column in older commits, the newest commit of each ISO week,
-newest first, and takes the name found at the id's position. A cell counts only
-when it lists as many people as today and every other person in it reads the same,
-so a row that was edited in between is never mistaken for a removal. The first
-name found is the newest, and wins.
+database's `_schema.json`) that holds an id without a name, it reads the same row
+and column in older commits, the newest commit of each ISO week, newest first, and
+takes the name found at the id's position. A cell counts only when it lists as many
+people as today and every other person in it reads the same, so a row that was
+edited in between is never mistaken for a removal. The first name found is the
+newest, and wins.
 
     python3 names_from_history.py            # report what it finds; writes nothing
-    python3 names_from_history.py --apply    # also record the names in users.json
+    python3 names_from_history.py --apply    # also record the names in names-seen.json
 
 `--apply` takes the mirror's writer lock for the write, since a refresh rewrites
-`users.json` when it ends, and adds names only for ids that still have none. The
-next refresh renders the cells, and every @-mention of the same users, with them.
-Local only: no API request, and nothing in the mirror's working tree is touched.
+`names-seen.json` when it ends, and adds names only for ids that still have none.
+The next refresh renders the cells, and every @-mention of the same users, with
+them. Local only: no API request, and nothing in the mirror's working tree is
+touched.
 
 Two limits. A cell that was given to someone else who was then removed, both
 between two of the commits read, lines up like a removal and names the id after the
@@ -155,12 +157,18 @@ def find_names(repo, dbs, names):
 def main(argv=None, root=None):
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--apply", action="store_true",
-                    help="record the names found in users.json (takes the writer lock)")
+                    help="record the names found in names-seen.json (takes the writer lock)")
     args = ap.parse_args(argv)
     root = root or mirror_root.mirror_dir()
-    users_path = os.path.join(mirror_root.state_dir(root), mirror_root.USERS)
-    found = find_names(root, os.path.join(root, "workspace", "_databases"),
-                       refresh.jload(users_path, {}))
+    state = mirror_root.state_dir(root)
+    seen_path = os.path.join(state, mirror_root.NAMES_SEEN)
+
+    def named():
+        """uuid -> name, from both of the engine's maps as they are on disk."""
+        return {**refresh.jload(os.path.join(state, mirror_root.USERS), {}),
+                **refresh.jload(seen_path, {})}
+
+    found = find_names(root, os.path.join(root, "workspace", "_databases"), named())
     print(f"{len(found.cells)} ids without a name, {sum(found.cells.values())} times in "
           f"people cells; {found.commits} commits read")
     print(f"\n{len(found.names)} named in the mirror's history (id, name, cells today):")
@@ -172,7 +180,7 @@ def main(argv=None, root=None):
     for uid in never:
         print(f"  {uid}  {found.cells[uid]}")
     if not args.apply:
-        print(f"\nNothing written. --apply records the {len(found.names)} names in {users_path}.")
+        print(f"\nNothing written. --apply records the {len(found.names)} names in {seen_path}.")
         return 0
     # The lock only now: reading the history takes minutes and changes nothing, and a
     # refresh refused meanwhile is a refresh lost. Whatever a refresh recorded during
@@ -182,11 +190,10 @@ def main(argv=None, root=None):
     except refresh.MirrorLocked as e:
         print(f"names_from_history.py: {e}", file=sys.stderr)
         return 3
-    names = refresh.jload(users_path, {})
-    new = {uid: name for uid, name in found.names.items() if names.get(uid, uid) == uid}
-    names.update(new)
-    refresh.jsave(users_path, names)
-    print(f"\n{len(new)} names recorded in {users_path}; the next refresh renders them.")
+    known = named()
+    new = {uid: name for uid, name in found.names.items() if known.get(uid, uid) == uid}
+    refresh.jsave(seen_path, {**refresh.jload(seen_path, {}), **new})
+    print(f"\n{len(new)} names recorded in {seen_path}; the next refresh renders them.")
     return 0
 
 if __name__ == "__main__":

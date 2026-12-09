@@ -43,6 +43,8 @@ FINGERPRINT = "workspace/_databases"
 CAPTURE = "webhook-comments-capture.jsonl"
 ROWS_STATUS = "rows-refresh-status.json"
 USERS = "users.json"
+#: uuid -> the name a payload last carried for that user (`notion_core.util.user_name`).
+NAMES_SEEN = "names-seen.json"
 #: The receiver's files (`webhook_folder` says where they are): the signing secret, the event
 #: log (its size-capped segments are `<name>.1` to `.3`), the capture log above, the probe
 #: queue and the file the engine renames it to while it drains it, the capture watermark and
