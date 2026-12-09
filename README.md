@@ -84,6 +84,8 @@ python3 names_from_history.py --apply    # record those names in _meta/state/nam
 
 Read the report before applying: each name comes from the same cell in an older commit, and an id listed with a second name (`elsewhere: …`) read differently in another of its cells, as after a rename. A name is wrong when a cell was handed to someone else who was then removed, both between two of the commits read; and a name that contains `, ` is never found. The next daily run then renders the cells, row titles and file names with the names, and every @-mention of the same users in them. Row bodies and page text change only when they are read from Notion again: name the rows (`./refresh.sh rows <id>,<id>`) to have them now, or wait for their next edit; comments follow with the rolling comment audit. An id the report lists as never named was removed before the mirror first saw it, and stays as it is unless you know whose it is: add `"<id>": "<name>"` to `_meta/state/names-seen.json` while no refresh is running (a refresh rewrites the file when it ends).
 
+The tool reads people cells only. A user who was only ever @-mentioned, and was removed before the mirror had recorded their name, is on no record: text last read before the removal still shows the name, and the next read of that page from Notion replaces it with `@Anonymous`. That includes a read you ask for, so compare the rows before and after a bulk `./refresh.sh rows` (`git diff` in the mirror). The name is the mention's text in the commit before the read, and the id is in the mention Notion returns for that block (`mention.user.id`); add the pair to `names-seen.json` as above and read the row again.
+
 ### How to change the renderer
 
 1. Make the change in `notion_core/walker.py` or `notion_core/richtext.py`.
