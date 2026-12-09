@@ -10,10 +10,32 @@ import re
 
 from . import md_blocks
 from .md_blocks import _is_escaped, escape_md, starts_block
+from .util import user_name
 
 
-def plain(rts):
-    return "".join(x.get("plain_text", "") for x in rts or [])
+def name_mentions(rts, users):
+    """The items of `rts`, with each @-mention of a user Notion no longer names
+    spelled `@<name>` from the user directory.
+
+    Notion sends a mention of a user removed from the workspace as the id alone,
+    with the text `@Anonymous`. Where the directory kept the name (`util.user_name`),
+    the item's `plain_text` is replaced in a copy, so every renderer below reads the
+    name as it reads any other text. A mention that arrives named is left as it is,
+    and its name recorded. An id the directory does not know keeps Notion's text."""
+    out = []
+    for item in rts or []:
+        mention = item.get("mention") if item.get("type") == "mention" else None
+        user = mention.get("user") if isinstance(mention, dict) and mention.get("type") == "user" else None
+        if isinstance(user, dict):
+            name = user_name(user, users)
+            if name and not user.get("name"):
+                item = dict(item, plain_text="@" + name)
+        out.append(item)
+    return out
+
+
+def plain(rts, users=None):
+    return "".join(x.get("plain_text", "") for x in name_mentions(rts, users))
 
 
 def absorbs_a_paragraph(lines):
@@ -263,8 +285,8 @@ def _render_all(items, order):
     return "".join(out)
 
 
-def rich_md(rts):
-    raw = list(rts or [])
+def rich_md(rts, users=None):
+    raw = name_mentions(rts, users)
     # Whether to escape brackets is decided per item, ahead of any *later* item's
     # link, so the answer is attached before the span tree is built rather than
     # threaded through it. Escaping every `[` instead would put a backslash in

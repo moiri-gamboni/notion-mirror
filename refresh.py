@@ -301,7 +301,7 @@ def read_csv(path):
 def row_title(page, users):
     for pv in (page.get("properties") or {}).values():
         if pv.get("type") == "title":
-            return plain(pv.get("title"))
+            return plain(pv.get("title"), users)
     return ""
 
 
@@ -1201,7 +1201,7 @@ def meta_of(r, users):
         pt, par = "database_id", {"database_id": par.get("database_id")}
     ic = r.get("icon")
     icon = (ic.get("emoji") if ic.get("type") == "emoji" else ic.get("type", "")) if ic else ""
-    return {"id": undash(r["id"]), "title": page_title_of(r), "parent_type": pt,
+    return {"id": undash(r["id"]), "title": page_title_of(r, users), "parent_type": pt,
             "parent_id": undash(par.get(pt)) if isinstance(par.get(pt), str) else "",
             "created_time": r.get("created_time"), "last_edited_time": r.get("last_edited_time"),
             "created_by": users.name(r.get("created_by")), "last_edited_by": users.name(r.get("last_edited_by")),
@@ -1212,10 +1212,10 @@ def meta_of(r, users):
             "icon": icon, "has_cover": bool(r.get("cover"))}
 
 
-def page_title_of(r):
+def page_title_of(r, users):
     for pv in (r.get("properties") or {}).values():
         if pv.get("type") == "title":
-            return plain(pv.get("title"))
+            return plain(pv.get("title"), users)
     return ""
 
 
@@ -1697,11 +1697,11 @@ def webhook_captures():
     return _WEBHOOK_CAPTURES
 
 
-def captured_text(c):
+def captured_text(c, users):
     """A captured comment's text. Captures written from 2026-08-06 carry the raw
     rich_text items, which render like any other comment; older ones only ever
     stored the flattened string, so that is all there is to show."""
-    return rich_md(c["rich_text"]) if c.get("rich_text") else c.get("text", "")
+    return rich_md(c["rich_text"], users) if c.get("rich_text") else c.get("text", "")
 
 
 def union_captured(bullets, pid, users, row_format=False):
@@ -1732,7 +1732,7 @@ def captured_bullet(anchor, c, users, row_format=False):
     """A captured comment rendered as the bullet a scan of it would produce."""
     who = users.name({"id": c.get("author_id", "")}) if c.get("author_id") else "?"
     when = (c.get("created_time") or "")[:10]
-    text = captured_text(c)
+    text = captured_text(c, users)
     if row_format:
         t = text.replace("\r", "").replace("\n", "\n  ")
         b = f"- _{who} ({when}):_ {t}"
@@ -3712,7 +3712,7 @@ def capture_parents():
 
 
 def _listed_comment(c, users):
-    return Comment(rich_md(c.get("rich_text")), users.name(c.get("created_by")),
+    return Comment(rich_md(c.get("rich_text"), users), users.name(c.get("created_by")),
                    c.get("created_time", ""), undash(c.get("id") or ""),
                    undash(c.get("discussion_id") or ""))
 

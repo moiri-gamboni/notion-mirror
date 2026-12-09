@@ -1,8 +1,9 @@
 """Property values -> the flat cell strings the mirror's CSVs and row tables carry.
 
 The conventions here replicate the Jul-08..10 build exactly (raw `str()` on formula and
-rollup values, `' | '` between rollup array items, and so on), except that `_person`
-names a removed user from the user map (README, "About the renderer's fidelity").
+rollup values, `' | '` between rollup array items, and so on), except that a removed
+user, in a people value or an @-mention, is named from the user map (README, "About
+the renderer's fidelity").
 They are load-bearing for diff size rather than for correctness: a changed convention
 rewrites every CSV in the mirror on the next run.
 
@@ -14,7 +15,7 @@ import json
 
 from .api import ApiError, Budget
 from .richtext import plain
-from .util import undash
+from .util import undash, user_name
 
 
 def fmt_num(v):
@@ -32,13 +33,9 @@ def fmt_date(v):
 
 
 def _person(x, users):
-    """A user reference as its embedded name, else the name the user directory
-    keeps, else its raw uuid. Notion sends a user removed from the workspace as a
-    bare id and 404s a lookup of it, while `users.map` still holds the name seen
-    while they were a member. A map read only: cells never resolve users via the
-    API (`users.name` is for metadata and comments)."""
-    uid = x.get("id", "")
-    return x.get("name") or (getattr(users, "map", None) or {}).get(uid) or uid
+    """A user reference as its name (`util.user_name`: the embedded one, else the
+    one the user directory keeps), else its raw uuid."""
+    return user_name(x, users) or x.get("id", "")
 
 
 def cell(p, users, in_rollup=False):
@@ -57,7 +54,7 @@ def _cell(p, users, in_rollup):
     t = p.get("type")
     v = p.get(t)
     if t in ("title", "rich_text"):
-        return plain(v) if isinstance(v, list) else ""
+        return plain(v, users) if isinstance(v, list) else ""
     if t == "number":
         return fmt_num(v)
     if t in ("select", "status"):

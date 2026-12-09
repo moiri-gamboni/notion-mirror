@@ -285,10 +285,11 @@ def capture_entity(entity_id, entity_type, page_hint=""):
         d = api_get("/comments", params)
         for c in d.get("results", []):
             comments.append({
-                # rendered exactly as refresh.py's own scan renders a comment:
-                # the two producers' output is compared as whole strings during
-                # the merge, so they must never disagree on how one comment
-                # looks. `rich_md` keeps @-mention targets as followable links.
+                # `rich_md` keeps @-mention targets as followable links. Rendered
+                # with no user map, so a removed user's mention reads "@Anonymous"
+                # here: the fold renders `rich_text` below itself, with the map
+                # (`refresh.captured_text`), and reads this string only for a
+                # record that has none.
                 "id": c.get("id"), "text": refresh.rich_md(c.get("rich_text")),
                 # Raw items alongside the flattened text: for a block-anchored
                 # comment this capture is the only channel it ever travels, so

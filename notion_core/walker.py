@@ -72,7 +72,7 @@ class Walker:
         out = []
         try:
             for c in self.api.paginate("GET", "/comments", params={"block_id": block_id}):
-                out.append(Comment(rich_md(c.get("rich_text")),
+                out.append(Comment(rich_md(c.get("rich_text"), self.users),
                                    self.users.name(c.get("created_by")),
                                    c.get("created_time", ""),
                                    undash(c.get("id") or ""),
@@ -150,6 +150,9 @@ class Walker:
         data = b.get(t, {}) or {}
         p = "  " * indent
 
+        # the block's text as Notion sent it, a removed user's mention included: the
+        # webhook receiver writes the same anchor with no user map, and the fold
+        # rewrites a comment whose anchor differs from the stored one
         anchor = plain(data.get("rich_text")) or (
             data.get("title") if t in ("child_page", "child_database") else "") or f"({t})"
         # a child_page block's id is the child page's, so listing its comments reads
@@ -174,7 +177,7 @@ class Walker:
             return
 
         if t == "paragraph":
-            txt = rich_md(data.get("rich_text"))
+            txt = rich_md(data.get("rich_text"), self.users)
             if absorbs_a_paragraph(lines):
                 lines.append("")
             if txt:
@@ -193,20 +196,20 @@ class Walker:
             # toggle or a column that renders at column 0 escapes its parent on
             # the way back, and its own children then attach to whatever the
             # flat line landed under
-            self._one_line(lines, p, f"{lvl} ", rich_md(data.get("rich_text")))
+            self._one_line(lines, p, f"{lvl} ", rich_md(data.get("rich_text"), self.users))
         elif t == "bulleted_list_item":
             # the text is escaped where it would re-read as a different block
             # type — `[x] ` as a to-do, `▸ ` as a toggle, an icon as a callout
-            self._one_line(lines, p, "- ", escape_inner_marker(rich_md(data.get("rich_text"))))
+            self._one_line(lines, p, "- ", escape_inner_marker(rich_md(data.get("rich_text"), self.users)))
         elif t == "numbered_list_item":
-            self._one_line(lines, p, "1. ", escape_inner_marker(rich_md(data.get("rich_text"))))
+            self._one_line(lines, p, "1. ", escape_inner_marker(rich_md(data.get("rich_text"), self.users)))
         elif t == "to_do":
             chk = "x" if data.get("checked") else " "
             self._one_line(lines, p, f"- [{chk}] ",
-                           escape_inner_marker(rich_md(data.get("rich_text"))))
+                           escape_inner_marker(rich_md(data.get("rich_text"), self.users)))
         elif t == "toggle":
             self._one_line(lines, p, "- ▸ ",
-                           escape_inner_marker(rich_md(data.get("rich_text"))))
+                           escape_inner_marker(rich_md(data.get("rich_text"), self.users)))
         elif t in ("quote", "callout"):
             # a quote/callout is a *region* of `> ` lines: its own text first,
             # then its children below (rendered normally, prefixed). Adjacent
@@ -218,7 +221,7 @@ class Walker:
             # icon still gets its separator, which is what tells the reader
             # this is a callout and not a quote
             head = f"{icon} " if icon or t == "callout" else ""
-            parts_ = self._broken(rich_md(data.get("rich_text")))
+            parts_ = self._broken(rich_md(data.get("rich_text"), self.users))
             for k, raw_ln in enumerate(parts_):
                 # the text lines carry the same escapes a paragraph's do — a
                 # block marker or an icon-lookalike at the start must not
@@ -242,12 +245,12 @@ class Walker:
                 lines.append((line if bare_callout else line.rstrip()) + brk)
         elif t == "code":
             lang = data.get("language", "") or ""
-            body = plain(data.get("rich_text"))  # never inject md markers into code
+            body = plain(data.get("rich_text"), self.users)  # never inject md markers into code
             lines.append(f"{p}```{lang if lang != 'plain text' else ''}")
             for ln in body.split("\n"):
                 lines.append(f"{p}{ln}")
             lines.append(f"{p}```")
-            cap = rich_md(data.get("caption"))
+            cap = rich_md(data.get("caption"), self.users)
             if cap:
                 # a marked line, not italic prose: `*cap*` was indistinguishable
                 # from a paragraph, so the caption came back as one and the
@@ -264,7 +267,7 @@ class Walker:
         elif t in ("image", "file", "pdf", "video", "audio"):
             f = data.get("file") or data.get("external") or {}
             url = f.get("url", "")
-            cap = rich_md(data.get("caption")) or t
+            cap = rich_md(data.get("caption"), self.users) or t
             if data.get("file"):  # Notion-hosted: signed URL expires -> download
                 self.attachments.append((undash(b["id"]), t, url, cap))
                 lines.append(f"{p}![{cap}](ATTACH:{undash(b['id'])})")
@@ -278,7 +281,7 @@ class Walker:
             # vocabulary, and the leading `- ` also stops the line being absorbed into
             # the paragraph above it.
             url = data.get("url", "") or ""
-            cap = rich_md(data.get("caption"))
+            cap = rich_md(data.get("caption"), self.users)
             lines.append(f"{p}- {URL_BLOCK_MARK[t]} [{cap or url}]({url})")
         elif t == "table_of_contents":
             lines.append(f"{p}- 📑 (table of contents)")
@@ -293,11 +296,11 @@ class Walker:
             ref = data.get("page_id") or data.get("database_id") or data.get("comment_id") or ""
             lines.append(f"{p}- 🔗 link to `{undash(str(ref))}`")
         elif t == "template":
-            lines.append(f"{p}- 🧩 (template: {rich_md(data.get('rich_text'))})")
+            lines.append(f"{p}- 🧩 (template: {rich_md(data.get('rich_text'), self.users)})")
         else:
             rt = data.get("rich_text")
             if rt:
-                lines.append(f"{p}{rich_md(rt)}")
+                lines.append(f"{p}{rich_md(rt, self.users)}")
             else:
                 lines.append(f"{p}<!-- unhandled block type: {t} -->")
 
@@ -344,7 +347,7 @@ class Walker:
         p = "  " * indent
         # the title in plain text: it is often bold already, and bold inside the
         # header's own bold breaks both
-        head = f"{p}- 🎙️ **AI meeting notes: {plain(data.get('title')).strip() or 'untitled'}**"
+        head = f"{p}- 🎙️ **AI meeting notes: {plain(data.get('title'), self.users).strip() or 'untitled'}**"
         ev, rec = data.get("calendar_event") or {}, data.get("recording") or {}
         when = _span(ev.get("start_time"), ev.get("end_time")) \
             or _span(rec.get("start_time"), rec.get("end_time"))
@@ -394,7 +397,7 @@ class Walker:
         rows = []
         for rb in self.api.paginate("GET", f"/blocks/{b['id']}/children"):
             if rb.get("type") == "table_row":
-                rows.append([rich_md(c) for c in rb["table_row"]["cells"]])
+                rows.append([rich_md(c, self.users) for c in rb["table_row"]["cells"]])
             self.block_anchors.append((rb["id"], "(table row)"))
         if not rows:
             return
