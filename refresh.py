@@ -2951,6 +2951,12 @@ def phase_rows(api, users, state, report, args, ids, discovered):
             stats["errors"].append({"row": rid, "error": str(e)[:160]})
             continue
         db_id = undash(((page.get("parent") or {}).get("database_id")) or "")
+        if not db_id:
+            # A wiki's pages are rows of its database, and the daily query
+            # returns them, while each one's parent stays the page it sits
+            # under: the row file that query wrote is what names its database.
+            db_id = next((d for d, name in dirs.items()
+                          if rid in row_render_target(name, mds)[2]), "")
         dirname = dirs.get(db_id)
         if not dirname:
             stats["skipped"].append({"row": rid,

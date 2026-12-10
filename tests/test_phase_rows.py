@@ -177,6 +177,25 @@ class ScopeTest(MirrorTestCase):
         self.assertEqual(len(self.report["rows"]["skipped"]), 1)
         self.assertIn("db:" + other_db, discovered)
 
+    def test_a_row_whose_parent_is_a_page_is_found_by_its_row_file(self):
+        # A wiki's pages are rows of its database, and the daily query returns
+        # them, while each one's parent stays the page it sits under.
+        wiki_row = page(self.A, self.DB_ID, "Row a", Status="new")
+        wiki_row["parent"] = {"type": "page_id", "page_id": refresh.dashed("9" * 32)}
+        self.run_rows(FakeApi({self.A: wiki_row}), [self.A])
+        self.assertEqual(self.report["rows"]["refreshed"], [self.A])
+        self.assertEqual(self.probed, [self.A])
+        self.assertIn("| Status | new |", self.row_text(self.A, "Row a"))
+
+    def test_a_page_that_is_no_row_of_a_mirrored_database_is_skipped(self):
+        loose = page("d" * 32, self.DB_ID)
+        loose["parent"] = {"type": "page_id", "page_id": refresh.dashed("9" * 32)}
+        discovered = set()
+        self.run_rows(FakeApi({"d" * 32: loose}), ["d" * 32], discovered)
+        self.assertEqual(self.report["rows"]["refreshed"], [])
+        self.assertIn("not mirrored", self.report["rows"]["skipped"][0]["why"])
+        self.assertEqual(discovered, set())
+
     def test_a_deleted_row_is_reported_not_fatal(self):
         self.run_rows(self.api, ["f" * 32, self.A])
         self.assertEqual(self.report["rows"]["errors"][0]["row"], "f" * 32)
